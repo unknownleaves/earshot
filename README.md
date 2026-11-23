@@ -1,0 +1,37 @@
+<p align="center"><img src="assets/icon-256.png" width="128" alt="Earshot icon"></p>
+
+<h1 align="center">Earshot</h1>
+<p align="center">Fast, accurate, private transcription for Windows. Runs OpenAI's Whisper on your own NVIDIA GPU.<br>Your audio never leaves your computer.</p>
+
+## Install
+
+1. If you don't have it, install Python 3.12 (Earshot needs 3.10–3.13):
+   ```
+   winget install Python.Python.3.12
+   ```
+2. Open **PowerShell** and paste:
+   ```
+   powershell -c "irm https://raw.githubusercontent.com/unknownleaves/earshot/main/get.ps1 | iex"
+   ```
+   This installs Earshot to `%LOCALAPPDATA%\Earshot` and adds **Earshot** shortcuts to your Desktop and Start menu.
+
+## Use
+
+Open Earshot, drag in audio or video files (MP3, WAV, M4A, MP4, MOV, FLAC…), pick a model and language, and press **Transcribe**.
+Transcripts are saved next to each file as `.txt`, `.srt` and `.vtt`.
+
+- **Models:** Large v3 Turbo (default, accurate and fast), Large v3 (most accurate), Medium, Small, Base
+- **Languages:** auto-detect or choose from ~35; optional translation to English
+- Long recordings (2–3 hours+) are fine
+- Uses your NVIDIA GPU, falls back to CPU automatically
+
+## Updates
+
+When a new version is on GitHub, Earshot shows an **Update** button in its title bar. Click it, and Earshot downloads the new version and restarts. You can also run `Update.bat` any time.
+
+## Command line
+
+Drag files onto `Transcribe.bat`, or run:
+```
+py -3.12 earshot_cli.py "C:\path\to\audio.mp3" --model large-v3-turbo --language en
+```

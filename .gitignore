@@ -1,0 +1,4 @@
+python_cmd.txt
+*_error.log
+__pycache__/
+*.pyc
