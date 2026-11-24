@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox
 
 APP = "Earshot"
 REPO = "unknownleaves/earshot"
@@ -130,177 +130,404 @@ def write_outputs(base: Path, segs, timestamps_in_txt):
         encoding="utf-8")
 
 
-# ---------------------------------------------------------------- app
+# ---------------------------------------------------------------- look (Focus design)
+BG = "#F3F1FB"        # page
+CARD = "#FFFFFF"      # card
+SOFT = "#F8F7FF"      # inner panels
+INK = "#17162B"       # main text
+MUTED = "#5F5D78"     # secondary text
+LINE = "#D5D1EA"      # borders
+TRACK = "#ECEAF6"     # empty ring / bars
+ACCENT = "#4A36D9"    # Earshot purple
+ACCENT_HOVER = "#3B2BB8"
+GOOD = "#0F6B3E"
+BAD = "#B42318"
+FONT = "Segoe UI"
+MONO = "Consolas"
+
+try:
+    import customtkinter as ctk
+    CTK_ERROR = None
+except Exception as e:
+    ctk = None
+    CTK_ERROR = e
+
+
+def make_root():
+    """A CustomTkinter window that also accepts dropped files when tkinterdnd2 is installed."""
+    try:
+        from tkinterdnd2 import TkinterDnD
+
+        class Root(ctk.CTk, TkinterDnD.DnDWrapper):
+            def __init__(self):
+                super().__init__()
+                self.TkdndVersion = TkinterDnD._require(self)
+        return Root(), True
+    except Exception:
+        return ctk.CTk(), False
+
+
 class EarshotApp:
     def __init__(self, root, dnd_ok):
         self.root = root
+        self.dnd_ok = dnd_ok
         self.q = queue.Queue()
-        self.items = []          # dicts: path, status, out
+        self.items = []            # {path, status, out}
+        self.lines = []            # (timestamp, text) of the current file, for the transcript window
         self.worker = None
         self.cancel = threading.Event()
         self.model = None
         self.model_key = None
         self.device = None
+        self.out_dir = ""
+        self.tx_win = None
+        self.tx_box = None
+        self.cur_name = ""
 
+        ctk.set_appearance_mode("light")
         root.title(f"{APP} - private AI transcription")
+        root.geometry("760x860")
+        root.minsize(640, 720)
+        root.configure(fg_color=BG)
         try:
             root.iconbitmap(default=str(ICON))
-        except tk.TclError:
+        except Exception:
             pass
-        root.geometry("1040x700")
-        root.minsize(820, 560)
-        self.build(dnd_ok)
+
+        self.build_header()
+        self.body = ctk.CTkFrame(root, fg_color=BG, corner_radius=0)
+        self.body.pack(fill="both", expand=True)
+        self.build_setup()
+        self.build_focus()
+        self.show("setup")
+
+        if dnd_ok:
+            self.enable_drop(root)
         root.after(100, self.poll)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
-
+        threading.Thread(target=self.check_update, daemon=True).start()
         if FW_ERROR:
             messagebox.showerror(APP, "The transcription engine could not be loaded.\n\n"
-                                      f"{FW_ERROR}\n\nRun Install.bat again, then reopen Earshot.")
+                                      f"{FW_ERROR}\n\nRun Update.bat or Install.bat, then reopen Earshot.")
 
-    # ---------- layout
-    def build(self, dnd_ok):
-        style = ttk.Style()
+    # ------------------------------------------------------------ small builders
+    def font(self, size, bold=False, family=FONT):
+        return ctk.CTkFont(family=family, size=size, weight="bold" if bold else "normal")
+
+    def label(self, parent, text, size=13, color=INK, bold=False, **kw):
+        return ctk.CTkLabel(parent, text=text, font=self.font(size, bold), text_color=color, **kw)
+
+    def primary(self, parent, text, cmd, **kw):
+        return ctk.CTkButton(parent, text=text, command=cmd, height=46, corner_radius=10,
+                             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#FFFFFF",
+                             font=self.font(14, True), **kw)
+
+    def secondary(self, parent, text, cmd, height=46, **kw):
+        return ctk.CTkButton(parent, text=text, command=cmd, height=height, corner_radius=10,
+                             fg_color=CARD, hover_color=SOFT, text_color=INK, border_width=1,
+                             border_color=LINE, font=self.font(14 if height > 40 else 13, True), **kw)
+
+    def card(self):
+        return ctk.CTkFrame(self.body, fg_color=CARD, corner_radius=24, border_width=0)
+
+    # ------------------------------------------------------------ header
+    def build_header(self):
+        bar = ctk.CTkFrame(self.root, fg_color=BG, corner_radius=0)
+        bar.pack(fill="x", padx=24, pady=(14, 0))
         try:
-            style.theme_use("vista")
-        except tk.TclError:
+            self.logo = tk.PhotoImage(file=str(HERE / "assets" / "icon-256.png")).subsample(9, 9)
+            tk.Label(bar, image=self.logo, bg=BG, bd=0).pack(side="left", padx=(0, 8))
+        except Exception:
             pass
-        style.configure("Title.TLabel", font=("Segoe UI Semibold", 16))
-        style.configure("Muted.TLabel", foreground="#667085")
-        style.configure("Big.TButton", font=("Segoe UI Semibold", 11), padding=(14, 8))
+        self.label(bar, APP, 18, bold=True).pack(side="left")
+        self.label(bar, f"  v{local_version()}", 12, MUTED).pack(side="left", pady=(4, 0))
+        self.tx_btn = self.secondary(bar, "Show transcript", self.open_transcript, height=34, width=130)
+        self.tx_btn.pack(side="right")
+        self.device_lbl = self.label(bar, "", 12, GOOD, bold=True)
+        self.device_lbl.pack(side="right", padx=12)
+        self.update_btn = ctk.CTkButton(bar, text="Update available", command=self.do_update, height=34,
+                                        corner_radius=8, fg_color="#EEEBFF", hover_color="#E0DBFF",
+                                        text_color=ACCENT, font=self.font(13, True), width=150)
 
-        outer = ttk.Frame(self.root, padding=14)
-        outer.pack(fill="both", expand=True)
+    # ------------------------------------------------------------ setup view
+    def build_setup(self):
+        c = self.setup_card = self.card()
+        pad = dict(padx=36)
 
-        head = ttk.Frame(outer)
-        head.pack(fill="x")
-        try:
-            self.logo = tk.PhotoImage(file=str(HERE / "assets" / "icon-256.png")).subsample(8, 8)
-            ttk.Label(head, image=self.logo).pack(side="left", padx=(0, 8))
-        except tk.TclError:
-            pass
-        ttk.Label(head, text=APP, style="Title.TLabel").pack(side="left")
-        ttk.Label(head, text=f"  v{local_version()}", style="Muted.TLabel").pack(side="left", pady=(6, 0))
-        self.device_lbl = ttk.Label(head, text="Engine not loaded yet", style="Muted.TLabel")
-        self.device_lbl.pack(side="right")
-        self.update_btn = ttk.Button(head, text="Update available - install", command=self.do_update)
-        threading.Thread(target=self.check_update, daemon=True).start()
+        self.label(c, "What should we transcribe?", 22, bold=True).pack(pady=(30, 2), **pad)
+        self.label(c, "Private and on your PC. Nothing is uploaded.", 13, MUTED).pack(pady=(0, 18), **pad)
 
-        body = ttk.PanedWindow(outer, orient="horizontal")
-        body.pack(fill="both", expand=True, pady=(10, 0))
+        self.drop = ctk.CTkFrame(c, fg_color=SOFT, corner_radius=14, border_width=2, border_color="#C9C3F5",
+                                 width=528, height=104)
+        self.drop.pack(**pad)
+        self.drop.pack_propagate(False)
+        hint = "Drop audio or video files here" if self.dnd_ok else "Add audio or video files"
+        self.drop_title = self.label(self.drop, hint, 15, bold=True)
+        self.drop_title.pack(pady=(18, 0))
+        row = ctk.CTkFrame(self.drop, fg_color=SOFT)
+        row.pack(pady=(8, 0))
+        self.secondary(row, "Add files…", self.add_files, height=32, width=110).pack(side="left", padx=4)
+        self.secondary(row, "Add folder…", self.add_folder, height=32, width=110).pack(side="left", padx=4)
+        for w in (self.drop, self.drop_title):
+            w.bind("<Button-1>", lambda e: self.add_files())
 
-        # ---- left column
-        left = ttk.Frame(body, padding=(0, 0, 10, 0))
-        body.add(left, weight=1)
+        self.list_frame = ctk.CTkScrollableFrame(c, fg_color=CARD, height=130, width=510)
+        self.list_frame.pack(pady=(12, 4), **pad)
 
-        drop_text = ("Drag audio or video files here" if dnd_ok else "Add audio or video files")
-        self.drop = tk.Label(left, text=f"⬇  {drop_text}\nMP3, WAV, M4A, MP4, MOV, FLAC...",
-                             bg="#eef2ff", fg="#2f3fbf", font=("Segoe UI", 11), height=4,
-                             relief="groove", bd=2, cursor="hand2")
-        self.drop.pack(fill="x")
-        self.drop.bind("<Button-1>", lambda e: self.add_files())
-        if dnd_ok:
-            from tkinterdnd2 import DND_FILES
-            for w in (self.drop,):
-                w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", self.on_drop)
+        grid = ctk.CTkFrame(c, fg_color=CARD)
+        grid.pack(fill="x", pady=(6, 0), **pad)
+        grid.columnconfigure((0, 1), weight=1, uniform="col")
 
-        btns = ttk.Frame(left)
-        btns.pack(fill="x", pady=8)
-        ttk.Button(btns, text="Add files…", command=self.add_files).pack(side="left")
-        ttk.Button(btns, text="Add folder…", command=self.add_folder).pack(side="left", padx=6)
-        ttk.Button(btns, text="Remove", command=self.remove_selected).pack(side="left")
-        ttk.Button(btns, text="Clear", command=self.clear).pack(side="left", padx=6)
+        def field(r, col, title, widget_fn, span=1):
+            f = ctk.CTkFrame(grid, fg_color=CARD)
+            f.grid(row=r, column=col, columnspan=span, sticky="ew", padx=4, pady=5)
+            self.label(f, title, 12, MUTED, bold=True, anchor="w").pack(fill="x")
+            w = widget_fn(f)
+            w.pack(fill="x", pady=(2, 0))
+            return w
 
-        cols = ("name", "status")
-        self.tree = ttk.Treeview(left, columns=cols, show="headings", height=8, selectmode="extended")
-        self.tree.heading("name", text="File")
-        self.tree.heading("status", text="Status")
-        self.tree.column("name", width=260)
-        self.tree.column("status", width=110, anchor="center")
-        self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<Double-1>", self.open_selected)
-        if dnd_ok:
-            from tkinterdnd2 import DND_FILES
-            self.tree.drop_target_register(DND_FILES)
-            self.tree.dnd_bind("<<Drop>>", self.on_drop)
-        ttk.Label(left, text="Double-click a finished file to open its transcript.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
-
-        # settings
-        st = ttk.LabelFrame(left, text="Settings", padding=10)
-        st.pack(fill="x", pady=(10, 0))
-        st.columnconfigure(1, weight=1)
-
-        ttk.Label(st, text="Model").grid(row=0, column=0, sticky="w", pady=3)
+        menu = dict(height=38, corner_radius=8, fg_color=SOFT, button_color="#E6E3F7",
+                    button_hover_color="#D9D4F2", text_color=INK, font=self.font(13),
+                    dropdown_font=self.font(13))
         self.model_var = tk.StringVar(value=MODELS[0][0])
-        ttk.Combobox(st, textvariable=self.model_var, values=[m[0] for m in MODELS],
-                     state="readonly").grid(row=0, column=1, sticky="ew", pady=3)
-
-        ttk.Label(st, text="Language").grid(row=1, column=0, sticky="w", pady=3)
+        field(0, 0, "Model", lambda f: ctk.CTkOptionMenu(f, variable=self.model_var,
+                                                         values=[m[0] for m in MODELS], **menu), span=2)
         self.lang_var = tk.StringVar(value=LANGS[0][0])
-        ttk.Combobox(st, textvariable=self.lang_var, values=[l[0] for l in LANGS],
-                     state="readonly").grid(row=1, column=1, sticky="ew", pady=3)
-
-        ttk.Label(st, text="Task").grid(row=2, column=0, sticky="w", pady=3)
+        field(1, 0, "Language", lambda f: ctk.CTkOptionMenu(f, variable=self.lang_var,
+                                                            values=[l[0] for l in LANGS], **menu))
         self.task_var = tk.StringVar(value="Transcribe")
-        ttk.Combobox(st, textvariable=self.task_var, values=["Transcribe", "Translate to English"],
-                     state="readonly").grid(row=2, column=1, sticky="ew", pady=3)
+        field(1, 1, "Task", lambda f: ctk.CTkOptionMenu(f, variable=self.task_var,
+                                                        values=["Transcribe", "Translate to English"], **menu))
+        self.vocab = field(2, 0, "Vocabulary (names and terms to spell correctly)",
+                           lambda f: ctk.CTkEntry(f, height=38, corner_radius=8, border_color=LINE,
+                                                  fg_color=CARD, text_color=INK, font=self.font(13),
+                                                  placeholder_text="e.g. Cushite, Zipporah, Nebuchadnezzar"),
+                           span=2)
 
-        ttk.Label(st, text="Save to").grid(row=3, column=0, sticky="w", pady=3)
-        of = ttk.Frame(st)
-        of.grid(row=3, column=1, sticky="ew", pady=3)
-        self.out_var = tk.StringVar(value="")
-        self.out_lbl = ttk.Label(of, text="Same folder as each file", style="Muted.TLabel")
-        self.out_lbl.pack(side="left")
-        ttk.Button(of, text="Change…", command=self.pick_out).pack(side="right")
-
+        opts = ctk.CTkFrame(c, fg_color=CARD)
+        opts.pack(fill="x", pady=(6, 0), **pad)
         self.ts_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(st, text="Timestamps in .txt", variable=self.ts_var).grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.cpu_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(st, text="Use CPU instead of GPU", variable=self.cpu_var).grid(
-            row=5, column=0, columnspan=2, sticky="w")
+        cb = dict(font=self.font(12), text_color=MUTED, fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                  border_color=LINE, checkbox_width=18, checkbox_height=18)
+        ctk.CTkCheckBox(opts, text="Timestamps in .txt", variable=self.ts_var, **cb).pack(side="left", padx=4)
+        ctk.CTkCheckBox(opts, text="Use CPU", variable=self.cpu_var, **cb).pack(side="left", padx=12)
+        self.out_btn = ctk.CTkButton(opts, text="Save next to each file", command=self.pick_out, height=28,
+                                     fg_color=CARD, hover_color=SOFT, text_color=ACCENT,
+                                     font=self.font(12, True), width=200)
+        self.out_btn.pack(side="right")
 
-        act = ttk.Frame(left)
-        act.pack(fill="x", pady=(10, 0))
-        self.start_btn = ttk.Button(act, text="▶  Transcribe", style="Big.TButton", command=self.start)
-        self.start_btn.pack(side="left", fill="x", expand=True)
-        self.cancel_btn = ttk.Button(act, text="Stop", command=self.stop, state="disabled")
-        self.cancel_btn.pack(side="left", padx=(6, 0))
+        self.start_btn = self.primary(c, "Transcribe", self.start)
+        self.start_btn.pack(fill="x", pady=(16, 30), **pad)
+        self.render_list()
 
-        # ---- right column
-        right = ttk.Frame(body)
-        body.add(right, weight=2)
+    def render_list(self):
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+        if not self.items:
+            self.label(self.list_frame, "No files yet.", 13, MUTED).pack(pady=40)
+            self.start_btn.configure(state="disabled")
+            return
+        colours = {"Queued": "#CFCDE0", "Done": "#1F9D55", "Failed": BAD, "Stopped": "#B7791F"}
+        for it in self.items:
+            r = ctk.CTkFrame(self.list_frame, fg_color=CARD)
+            r.pack(fill="x", pady=1)
+            self.label(r, "●", 12, colours.get(it["status"], ACCENT)).pack(side="left", padx=(4, 8))
+            self.label(r, it["path"].name, 13, anchor="w").pack(side="left", fill="x", expand=True)
+            self.label(r, it["status"], 12, MUTED).pack(side="left", padx=8)
+            ctk.CTkButton(r, text="×", width=28, height=28, fg_color=CARD, hover_color=SOFT, text_color=MUTED,
+                          font=self.font(16), command=lambda i=it: self.remove(i)).pack(side="left")
+        todo = any(i["status"] in ("Queued", "Failed", "Stopped") for i in self.items)
+        self.start_btn.configure(state="normal" if todo else "disabled")
+        if self.dnd_ok:
+            self.enable_drop(self.list_frame)
 
-        self.now_lbl = ttk.Label(right, text="Ready", font=("Segoe UI Semibold", 11))
-        self.now_lbl.pack(anchor="w")
-        self.file_pb = ttk.Progressbar(right, maximum=100)
-        self.file_pb.pack(fill="x", pady=(6, 2))
-        self.eta_lbl = ttk.Label(right, text="", style="Muted.TLabel")
-        self.eta_lbl.pack(anchor="w")
-        ttk.Label(right, text="Overall", style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
-        self.all_pb = ttk.Progressbar(right, maximum=100)
-        self.all_pb.pack(fill="x", pady=(2, 8))
+    # ------------------------------------------------------------ focus view
+    def build_focus(self):
+        c = self.focus_card = self.card()
+        pad = dict(padx=40)
+        self.ring = tk.Canvas(c, width=200, height=200, bg=CARD, highlightthickness=0, bd=0)
+        self.ring.pack(pady=(36, 18))
+        self.ring.create_oval(14, 14, 186, 186, outline=TRACK, width=14)
+        self.arc = self.ring.create_arc(14, 14, 186, 186, start=90, extent=0, style="arc",
+                                        outline=ACCENT, width=14)
+        self.pct_txt = self.ring.create_text(100, 92, text="0%", fill=INK, font=(FONT, 34, "bold"))
+        self.eta_txt = self.ring.create_text(100, 130, text="", fill=MUTED, font=(FONT, 11))
 
-        tf = ttk.Frame(right)
-        tf.pack(fill="both", expand=True)
-        self.text = tk.Text(tf, wrap="word", font=("Segoe UI", 11), padx=12, pady=10,
-                            relief="flat", bg="#fbfbfd", spacing1=2, spacing3=4)
-        sb = ttk.Scrollbar(tf, command=self.text.yview)
-        self.text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.text.pack(side="left", fill="both", expand=True)
-        self.text.tag_configure("time", foreground="#2f5bff", font=("Consolas", 10))
-        self.text.tag_configure("note", foreground="#667085", font=("Segoe UI", 10, "italic"))
-        self.text.tag_configure("err", foreground="#d92d20")
-        self.note("Add files, choose a model, and press Transcribe. The transcript appears here as it is written.")
+        self.f_title = self.label(c, "", 18, bold=True, wraplength=500)
+        self.f_title.pack(**pad)
+        self.f_meta = self.label(c, "", 12, MUTED)
+        self.f_meta.pack(pady=(4, 18), **pad)
 
-        bottom = ttk.Frame(right)
-        bottom.pack(fill="x", pady=(8, 0))
-        ttk.Button(bottom, text="Copy transcript", command=self.copy_text).pack(side="left")
-        ttk.Button(bottom, text="Open output folder", command=self.open_folder).pack(side="left", padx=6)
+        box = ctk.CTkFrame(c, fg_color=SOFT, corner_radius=12, width=520, height=128)
+        box.pack(**pad)
+        box.pack_propagate(False)
+        self.label(box, "LATEST LINES", 11, MUTED, bold=True, anchor="w").pack(fill="x", padx=16, pady=(12, 4))
+        self.line_rows = []
+        for _ in range(3):
+            r = ctk.CTkFrame(box, fg_color=SOFT)
+            r.pack(fill="x", padx=16, pady=1)
+            t = ctk.CTkLabel(r, text="", width=52, anchor="w", text_color=ACCENT, font=self.font(12, family=MONO))
+            t.pack(side="left")
+            x = ctk.CTkLabel(r, text="", anchor="w", text_color=INK, font=self.font(13))
+            x.pack(side="left", fill="x", expand=True)
+            self.line_rows.append((t, x))
 
-    # ---------- updates
+        row = ctk.CTkFrame(c, fg_color=CARD)
+        row.pack(fill="x", pady=(18, 0), **pad)
+        row.columnconfigure((0, 1), weight=1, uniform="b")
+        self.f_left = self.secondary(row, "Stop and save", self.focus_left)
+        self.f_left.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.f_right = self.primary(row, "Open live transcript", self.focus_right)
+        self.f_right.grid(row=0, column=1, sticky="ew", padx=(5, 0))
+        self.f_next = self.label(c, "", 12, MUTED)
+        self.f_next.pack(pady=(14, 32), **pad)
+        self.focus_mode = "running"
+
+    def show(self, view):
+        for card in (self.setup_card, self.focus_card):
+            card.pack_forget()
+        (self.setup_card if view == "setup" else self.focus_card).pack(expand=True, pady=16)
+
+    def set_ring(self, pct, eta=""):
+        self.ring.itemconfigure(self.arc, extent=-3.6 * max(0.0, min(pct, 99.99)))
+        self.ring.itemconfigure(self.pct_txt, text=f"{pct:.0f}%" if pct is not None else "")
+        self.ring.itemconfigure(self.eta_txt, text=eta)
+
+    def set_lines(self):
+        last = self.lines[-3:]
+        for i, (t, x) in enumerate(self.line_rows):
+            if i < len(last):
+                stamp, text = last[i]
+                t.configure(text=stamp)
+                x.configure(text=text if len(text) <= 64 else text[:61] + "…")
+            else:
+                t.configure(text="")
+                x.configure(text="Writing…" if i == len(last) and self.focus_mode == "running" else "",
+                            text_color=MUTED)
+        for t, x in self.line_rows[:len(last)]:
+            x.configure(text_color=INK)
+
+    def focus_left(self):
+        if self.focus_mode == "running":
+            self.stop()
+        else:
+            self.show("setup")
+            self.render_list()
+
+    def focus_right(self):
+        if self.focus_mode == "running":
+            self.open_transcript()
+        else:
+            done = [i for i in self.items if i.get("out")]
+            if done:
+                os.startfile(str(done[-1]["out"]))
+            else:
+                self.open_transcript()
+
+    # ------------------------------------------------------------ transcript window
+    def open_transcript(self):
+        if self.tx_win is not None and self.tx_win.winfo_exists():
+            self.tx_win.lift()
+            return
+        w = self.tx_win = ctk.CTkToplevel(self.root)
+        w.title(f"{APP} - live transcript")
+        w.geometry("720x640")
+        w.configure(fg_color=BG)
+        top = ctk.CTkFrame(w, fg_color=BG)
+        top.pack(fill="x", padx=20, pady=(14, 6))
+        self.tx_title = self.label(top, self.cur_name or "Transcript", 15, bold=True)
+        self.tx_title.pack(side="left")
+        self.secondary(top, "Copy", self.copy_text, height=32, width=70).pack(side="right")
+        self.secondary(top, "Open folder", self.open_folder, height=32, width=110).pack(side="right", padx=6)
+        self.tx_box = ctk.CTkTextbox(w, fg_color=CARD, text_color=INK, font=self.font(14), wrap="word",
+                                     corner_radius=14, border_width=0)
+        self.tx_box.pack(fill="both", expand=True, padx=20, pady=(0, 20))
+        self.tx_box._textbox.tag_configure("time", foreground=ACCENT, font=(MONO, 11))
+        for stamp, text in self.lines:
+            self.append_tx(stamp, text)
+        w.after(200, w.lift)
+
+    def append_tx(self, stamp, text):
+        if self.tx_box is None or not self.tx_win.winfo_exists():
+            return
+        self.tx_box._textbox.insert("end", f"[{stamp}]  ", "time")
+        self.tx_box._textbox.insert("end", text + "\n")
+        self.tx_box._textbox.see("end")
+
+    def copy_text(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(f"[{s}] {t}" for s, t in self.lines))
+
+    # ------------------------------------------------------------ files
+    def enable_drop(self, widget):
+        try:
+            from tkinterdnd2 import DND_FILES
+            widget.drop_target_register(DND_FILES)
+            widget.dnd_bind("<<Drop>>", self.on_drop)
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            self.enable_drop(child)
+
+    def on_drop(self, e):
+        if self.busy(quiet=True):
+            return
+        self.add_paths(self.root.tk.splitlist(e.data))
+
+    def add_paths(self, paths):
+        known = {str(i["path"]).lower() for i in self.items}
+        for p in paths:
+            p = Path(p)
+            cands = sorted(f for f in p.rglob("*") if f.suffix.lower() in MEDIA_EXT) if p.is_dir() else [p]
+            for f in cands:
+                if f.is_file() and str(f).lower() not in known:
+                    known.add(str(f).lower())
+                    self.items.append({"path": f, "status": "Queued", "out": None})
+        self.show("setup")
+        self.render_list()
+
+    def add_files(self):
+        if self.busy():
+            return
+        fs = filedialog.askopenfilenames(title="Choose audio or video files", filetypes=[
+            ("Audio/Video", " ".join("*" + x for x in sorted(MEDIA_EXT))), ("All files", "*.*")])
+        self.add_paths(fs)
+
+    def add_folder(self):
+        if self.busy():
+            return
+        d = filedialog.askdirectory(title="Choose a folder")
+        if d:
+            self.add_paths([d])
+
+    def remove(self, item):
+        if self.busy():
+            return
+        self.items.remove(item)
+        self.render_list()
+
+    def pick_out(self):
+        d = filedialog.askdirectory(title="Save transcripts to…")
+        self.out_dir = d or ""
+        self.out_btn.configure(text=("Save to: …" + d[-28:]) if d else "Save next to each file")
+
+    def busy(self, quiet=False):
+        if self.worker and self.worker.is_alive():
+            if not quiet:
+                messagebox.showinfo(APP, "Please wait until transcription finishes (or press Stop).")
+            return True
+        return False
+
+    def open_folder(self):
+        d = self.out_dir
+        if not d:
+            done = [i for i in self.items if i.get("out")]
+            d = str(done[-1]["out"].parent) if done else (str(self.items[0]["path"].parent) if self.items else "")
+        if d:
+            os.startfile(d)
+
+    # ------------------------------------------------------------ updates
     def check_update(self):
         try:
             url = f"https://raw.githubusercontent.com/{REPO}/main/VERSION"
@@ -309,11 +536,10 @@ class EarshotApp:
             if vtuple(latest) > vtuple(local_version()):
                 self.q.put(("update", latest))
         except Exception:
-            pass  # offline or GitHub unreachable: just skip
+            pass
 
     def do_update(self):
-        if self.worker and self.worker.is_alive():
-            messagebox.showinfo(APP, "Wait for the current transcription to finish, then update.")
+        if self.busy():
             return
         if not messagebox.askyesno(APP, "Download the latest Earshot from GitHub and restart?"):
             return
@@ -321,129 +547,51 @@ class EarshotApp:
         self.root.destroy()
         os._exit(0)
 
-    # ---------- helpers
-    def note(self, msg, tag="note"):
-        self.text.insert("end", msg + "\n", tag)
-        self.text.see("end")
-
-    def add_paths(self, paths):
-        known = {str(i["path"]).lower() for i in self.items}
-        added = 0
-        for p in paths:
-            p = Path(p)
-            cands = sorted(f for f in p.rglob("*") if f.suffix.lower() in MEDIA_EXT) if p.is_dir() else [p]
-            for f in cands:
-                if f.is_file() and str(f).lower() not in known:
-                    known.add(str(f).lower())
-                    iid = self.tree.insert("", "end", values=(f.name, "Queued"))
-                    self.items.append({"path": f, "status": "Queued", "iid": iid, "out": None})
-                    added += 1
-        if not added and paths:
-            self.note("No new audio/video files found in what you added.")
-
-    def on_drop(self, e):
-        self.add_paths(self.root.tk.splitlist(e.data))
-
-    def add_files(self):
-        fs = filedialog.askopenfilenames(title="Choose audio or video files", filetypes=[
-            ("Audio/Video", " ".join("*" + x for x in sorted(MEDIA_EXT))), ("All files", "*.*")])
-        self.add_paths(fs)
-
-    def add_folder(self):
-        d = filedialog.askdirectory(title="Choose a folder")
-        if d:
-            self.add_paths([d])
-
-    def remove_selected(self):
-        if self.busy():
-            return
-        for iid in self.tree.selection():
-            self.tree.delete(iid)
-            self.items = [i for i in self.items if i["iid"] != iid]
-
-    def clear(self):
-        if self.busy():
-            return
-        self.tree.delete(*self.tree.get_children())
-        self.items = []
-
-    def pick_out(self):
-        d = filedialog.askdirectory(title="Save transcripts to…")
-        if d:
-            self.out_var.set(d)
-            self.out_lbl.config(text=d if len(d) < 34 else "…" + d[-33:])
-
-    def set_status(self, item, status):
-        item["status"] = status
-        self.tree.set(item["iid"], "status", status)
-
-    def busy(self):
-        if self.worker and self.worker.is_alive():
-            messagebox.showinfo(APP, "Please wait until transcription finishes (or press Stop).")
-            return True
-        return False
-
-    def open_selected(self, _e=None):
-        sel = self.tree.selection()
-        for i in self.items:
-            if sel and i["iid"] == sel[0] and i["out"]:
-                os.startfile(str(i["out"]))
-
-    def open_folder(self):
-        d = self.out_var.get()
-        if not d:
-            done = [i for i in self.items if i["out"]]
-            d = str(done[-1]["out"].parent) if done else (str(self.items[0]["path"].parent) if self.items else "")
-        if d:
-            os.startfile(d)
-
-    def copy_text(self):
-        self.root.clipboard_clear()
-        self.root.clipboard_append(self.text.get("1.0", "end").strip())
-        self.now_lbl.config(text="Transcript copied to clipboard")
-
-    # ---------- run
+    # ------------------------------------------------------------ run
     def start(self):
         if FW_ERROR:
             messagebox.showerror(APP, f"Transcription engine not installed:\n{FW_ERROR}\n\nRun Install.bat.")
             return
         todo = [i for i in self.items if i["status"] in ("Queued", "Failed", "Stopped")]
         if not todo:
-            messagebox.showinfo(APP, "Add some audio or video files first.")
             return
         cfg = {
             "model": dict(MODELS)[self.model_var.get()],
             "lang": dict(LANGS)[self.lang_var.get()],
             "task": "translate" if self.task_var.get().startswith("Translate") else "transcribe",
-            "out": self.out_var.get() or None,
+            "out": self.out_dir or None,
             "ts": self.ts_var.get(),
             "cpu": self.cpu_var.get(),
+            "vocab": self.vocab.get().strip(),
         }
+        self.model_label = self.model_var.get().split(" - ")[0]
+        self.cfg_label = f"{self.model_label}  ·  {self.lang_var.get()}"
         self.cancel.clear()
-        self.start_btn.config(state="disabled")
-        self.cancel_btn.config(state="normal")
-        self.text.delete("1.0", "end")
+        self.focus_mode = "running"
+        self.f_left.configure(text="Stop and save", state="normal")
+        self.f_right.configure(text="Open live transcript")
+        self.set_ring(0, "starting…")
+        self.show("focus")
         self.worker = threading.Thread(target=self.run, args=(todo, cfg), daemon=True)
         self.worker.start()
 
     def stop(self):
         self.cancel.set()
-        self.now_lbl.config(text="Stopping after the current segment…")
+        self.f_left.configure(text="Stopping…", state="disabled")
 
     def load_model(self, name, force_cpu):
         key = (name, force_cpu)
         if self.model is not None and self.model_key == key:
             return
         self.model = None
-        self.q.put(("now", f"Loading {name} (first time downloads it, ~1.5 GB - this can take a few minutes)…"))
+        self.q.put(("loading", name))
         if not force_cpu:
             try:
                 m = WhisperModel(name, device="cuda", compute_type="float16")
-                self.model, self.device = BatchedInferencePipeline(model=m), "cuda"
-                self.model_key = key
+                self.model, self.device, self.model_key = BatchedInferencePipeline(model=m), "cuda", key
                 return
             except Exception as e:
-                self.q.put(("note", f"GPU not available ({e}). Using CPU - this will be slower."))
+                self.q.put(("note", f"GPU not available ({e}). Using CPU."))
         m = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
         self.model, self.device, self.model_key = m, "cpu", key
 
@@ -451,48 +599,50 @@ class EarshotApp:
         n = len(todo)
         try:
             self.load_model(cfg["model"], cfg["cpu"])
-            self.q.put(("device", "⚡ NVIDIA GPU" if self.device == "cuda" else "CPU mode"))
+            self.q.put(("device", "NVIDIA GPU" if self.device == "cuda" else "CPU"))
         except Exception as e:
             self.q.put(("fatal", f"Could not load the model:\n{e}"))
             return
-
         for idx, item in enumerate(todo):
             if self.cancel.is_set():
                 break
-            self.q.put(("status", item, "Working…"))
-            self.q.put(("header", item["path"].name))
+            self.q.put(("file", item, idx, n))
             try:
-                self.transcribe_one(item, cfg, idx, n)
+                self.transcribe_one(item, cfg)
             except Exception as e:
                 msg = str(e)
                 if self.device == "cuda" and any(k in msg.lower() for k in ("out of memory", "cublas", "cudnn", "cuda")):
-                    self.q.put(("note", f"GPU error: {msg}\nRetrying this file on CPU…"))
+                    self.q.put(("note", "GPU error, retrying this file on CPU…"))
                     try:
                         self.model_key = None
                         self.load_model(cfg["model"], True)
-                        self.q.put(("device", "CPU mode"))
-                        self.transcribe_one(item, cfg, idx, n)
+                        self.q.put(("device", "CPU"))
+                        self.transcribe_one(item, cfg)
                         continue
                     except Exception as e2:
                         msg = str(e2)
-                self.q.put(("status", item, "Failed"))
-                self.q.put(("err", f"Failed: {msg}"))
+                item["status"] = "Failed"
+                self.q.put(("note", f"Failed: {msg}"))
                 traceback.print_exc()
         self.q.put(("finished", None))
 
-    def transcribe_one(self, item, cfg, idx, n):
+    def transcribe_one(self, item, cfg):
         t0 = time.time()
         kw = dict(language=cfg["lang"], task=cfg["task"], beam_size=5, vad_filter=True)
+        if cfg["vocab"]:
+            kw["initial_prompt"] = f"Glossary: {cfg['vocab']}."
         if self.device == "cuda":
             kw["batch_size"] = 8
         else:
             kw["condition_on_previous_text"] = False
-        segments, info = self.model.transcribe(str(item["path"]), **kw)
+        try:
+            segments, info = self.model.transcribe(str(item["path"]), **kw)
+        except TypeError:
+            kw.pop("initial_prompt", None)
+            segments, info = self.model.transcribe(str(item["path"]), **kw)
         total = info.duration or 1
-        if info.language:
-            self.q.put(("note", f"Length {short(total)} · language: {info.language} ({info.language_probability:.0%})"))
-        segs = []
-        stopped = False
+        self.q.put(("meta", (info.language or "").upper()))
+        segs, stopped = [], False
         for s in segments:
             if self.cancel.is_set():
                 stopped = True
@@ -504,77 +654,93 @@ class EarshotApp:
             pct = min(100.0, s.end / total * 100)
             el = time.time() - t0
             eta = el / max(pct, 0.1) * (100 - pct)
-            self.q.put(("seg", short(s.start), text))
-            self.q.put(("progress", pct, (idx + pct / 100) / n * 100,
-                        f"{pct:.0f}%  ·  elapsed {short(el)}  ·  about {short(eta)} left"))
-
+            self.q.put(("seg", short(s.start), text, pct, f"about {short(eta)} left"))
         if segs:
             out_dir = Path(cfg["out"]) if cfg["out"] else item["path"].parent
             out_dir.mkdir(parents=True, exist_ok=True)
             base = out_dir / item["path"].stem
             write_outputs(base, segs, cfg["ts"])
             item["out"] = base.with_suffix(".txt")
-        took = time.time() - t0
-        if stopped:
-            self.q.put(("status", item, "Stopped"))
-            self.q.put(("note", "Stopped. Partial transcript saved." if segs else "Stopped."))
-        else:
-            self.q.put(("status", item, "Done ✓"))
-            self.q.put(("progress", 100, (idx + 1) / n * 100,
-                        f"Finished in {short(took)}  ({total / max(took, 1e-6):.0f}x real time)"))
-            if item["out"]:
-                self.q.put(("note", f"Saved {item['out'].name} / .srt / .vtt"))
+        item["status"] = "Stopped" if stopped else "Done"
+        item["took"] = time.time() - t0
 
-    # ---------- UI thread: process messages from worker
+    # ------------------------------------------------------------ UI thread
     def poll(self):
         try:
             while True:
                 m = self.q.get_nowait()
-                kind = m[0]
-                if kind == "update":
-                    self.update_btn.config(text=f"Update to v{m[1]}")
-                    self.update_btn.pack(side="right", padx=8)
-                elif kind == "now":
-                    self.now_lbl.config(text=m[1])
-                elif kind == "device":
-                    self.device_lbl.config(text=f"Running on: {m[1]}")
-                elif kind == "status":
-                    self.set_status(m[1], m[2])
-                elif kind == "header":
-                    self.now_lbl.config(text=f"Transcribing {m[1]}")
-                    self.file_pb["value"] = 0
-                    self.eta_lbl.config(text="Starting…")
-                    if self.text.get("1.0", "end").strip():
-                        self.text.insert("end", "\n")
-                    self.text.insert("end", f"━━ {m[1]} ━━\n", "note")
-                elif kind == "seg":
-                    self.text.insert("end", f"[{m[1]}]  ", "time")
-                    self.text.insert("end", m[2] + "\n")
-                    self.text.see("end")
-                elif kind == "progress":
-                    self.file_pb["value"] = m[1]
-                    self.all_pb["value"] = m[2]
-                    self.eta_lbl.config(text=m[3])
-                elif kind == "note":
-                    self.note(m[1])
-                elif kind == "err":
-                    self.note(m[1], "err")
-                elif kind == "fatal":
-                    self.note(m[1], "err")
+                k = m[0]
+                if k == "update":
+                    self.update_btn.configure(text=f"Update to v{m[1]}")
+                    self.update_btn.pack(side="right", padx=(0, 8))
+                elif k == "loading":
+                    self.f_title.configure(text="Getting ready…")
+                    self.f_meta.configure(text=f"Loading {m[1]} (the first time downloads about 1.5 GB)")
+                    self.set_ring(0, "loading model")
+                elif k == "device":
+                    self.device_lbl.configure(text=f"⚡ {m[1]}" if m[1] != "CPU" else "CPU mode",
+                                              text_color=GOOD if m[1] != "CPU" else MUTED)
+                elif k == "file":
+                    item, idx, n = m[1], m[2], m[3]
+                    self.cur_name = item["path"].name
+                    self.lines = []
+                    self.f_title.configure(text=self.cur_name)
+                    self.f_meta.configure(text=self.cfg_label)
+                    self.set_ring(0, "starting…")
+                    self.set_lines()
+                    left = n - idx - 1
+                    nxt = next((i for i in self.items if i["status"] in ("Queued", "Failed", "Stopped")
+                                and i is not item), None) if left else None
+                    self.f_next.configure(text=f"Next: {nxt['path'].name}  ·  {left} more" if nxt else
+                                          f"File {idx + 1} of {n}")
+                    if self.tx_win is not None and self.tx_win.winfo_exists():
+                        self.tx_title.configure(text=self.cur_name)
+                        self.tx_box._textbox.insert("end", f"\n━━ {self.cur_name} ━━\n")
+                elif k == "meta":
+                    lang = m[1] or self.lang_var.get()
+                    dev = "NVIDIA GPU" if self.device == "cuda" else "CPU"
+                    self.f_meta.configure(text=f"{self.model_label}  ·  {lang}  ·  {dev}")
+                elif k == "seg":
+                    self.lines.append((m[1], m[2]))
+                    self.set_ring(m[3], m[4])
+                    self.set_lines()
+                    self.append_tx(m[1], m[2])
+                elif k == "note":
+                    self.f_next.configure(text=m[1])
+                elif k == "fatal":
                     messagebox.showerror(APP, m[1])
-                    self.reset_buttons()
-                elif kind == "finished":
-                    self.reset_buttons()
-                    done = sum(1 for i in self.items if i["status"].startswith("Done"))
-                    self.now_lbl.config(text=f"All done - {done} file(s) transcribed" if not self.cancel.is_set()
-                                        else "Stopped")
+                    self.finish(failed=True)
+                elif k == "finished":
+                    self.finish()
         except queue.Empty:
             pass
         self.root.after(80, self.poll)
 
-    def reset_buttons(self):
-        self.start_btn.config(state="normal")
-        self.cancel_btn.config(state="disabled")
+    def finish(self, failed=False):
+        self.focus_mode = "done"
+        done = [i for i in self.items if i["status"] == "Done"]
+        stopped = self.cancel.is_set()
+        if failed:
+            title = "Could not start"
+        elif stopped:
+            title = "Stopped. Partial transcript saved."
+        elif any(i["status"] == "Failed" for i in self.items):
+            title = "Finished, with errors"
+        else:
+            title = "All done"
+        self.ring.itemconfigure(self.arc, extent=-359.99 if not stopped and not failed else
+                                self.ring.itemcget(self.arc, "extent"))
+        self.ring.itemconfigure(self.pct_txt, text="✓" if title == "All done" else "■")
+        took = sum(i.get("took", 0) for i in done)
+        self.ring.itemconfigure(self.eta_txt, text=f"took {short(took)}" if done else "")
+        self.f_title.configure(text=title)
+        self.f_meta.configure(text=f"{len(done)} file(s) transcribed  ·  .txt, .srt and .vtt saved"
+                              if done else "")
+        self.f_next.configure(text="Saved next to each file" if not self.out_dir else f"Saved to {self.out_dir}")
+        self.f_left.configure(text="Transcribe more", state="normal")
+        self.f_right.configure(text="Open transcript" if done else "Show transcript")
+        self.set_lines()
+        self.render_list()
 
     def on_close(self):
         if self.worker and self.worker.is_alive():
@@ -588,17 +754,17 @@ def main():
     if os.name == "nt":
         try:
             import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("unknownleaves.Earshot")
         except Exception:
             pass
-    dnd_ok = False
-    try:
-        from tkinterdnd2 import TkinterDnD
-        root = TkinterDnD.Tk()
-        dnd_ok = True
-    except Exception:
-        root = tk.Tk()
+    if ctk is None:
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showerror(APP, "Earshot needs one more component (customtkinter).\n\n"
+                                  "Run Update.bat in the Earshot folder, then reopen Earshot.\n\n"
+                                  f"Details: {CTK_ERROR}")
+        return
+    root, dnd_ok = make_root()
     EarshotApp(root, dnd_ok)
     root.mainloop()
 
@@ -610,7 +776,8 @@ if __name__ == "__main__":
         err = traceback.format_exc()
         try:
             (Path(__file__).with_name("earshot_error.log")).write_text(err, encoding="utf-8")
-            r = tk.Tk(); r.withdraw()
+            r = tk.Tk()
+            r.withdraw()
             messagebox.showerror(APP, "Earshot hit an error:\n\n" + err[-1500:])
         except Exception:
             print(err)

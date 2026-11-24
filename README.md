@@ -17,11 +17,12 @@
 
 ## Use
 
-Open Earshot, drag in audio or video files (MP3, WAV, M4A, MP4, MOV, FLAC…), pick a model and language, and press **Transcribe**.
+Open Earshot, drag in audio or video files (MP3, WAV, M4A, MP4, MOV, FLAC…), pick a model and language, and press **Transcribe**. While it works, Earshot shows a progress ring, the time left and the latest lines; **Show transcript** opens the full live transcript.
 Transcripts are saved next to each file as `.txt`, `.srt` and `.vtt`.
 
 - **Models:** Large v3 Turbo (default, accurate and fast), Large v3 (most accurate), Medium, Small, Base
 - **Languages:** auto-detect or choose from ~35; optional translation to English
+- **Vocabulary:** type names and terms (e.g. people and places) so Whisper spells them correctly
 - Long recordings (2–3 hours+) are fine
 - Uses your NVIDIA GPU, falls back to CPU automatically
 
