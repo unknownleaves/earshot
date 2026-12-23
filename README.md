@@ -3,6 +3,8 @@
 <h1 align="center">Earshot</h1>
 <p align="center">Fast, accurate, private transcription for Windows. Runs OpenAI's Whisper on your own NVIDIA GPU.<br>Your audio never leaves your computer.</p>
 
+> **Earshot is not open source. All rights reserved.** You need the owner's written permission before you use, share or sell it. To ask, [open an issue](https://github.com/unknownleaves/earshot/issues). See [LICENSE](LICENSE).
+
 ## Install
 
 1. If you don't have it, install Python 3.12 (Earshot needs 3.10–3.13):
@@ -36,3 +38,7 @@ Drag files onto `Transcribe.bat`, or run:
 ```
 py -3.12 earshot_cli.py "C:\path\to\audio.mp3" --model large-v3-turbo --language en
 ```
+
+## Licence
+
+Copyright © 2026 unknownleaves. All rights reserved. Earshot is proprietary software. Using, copying, changing, sharing or selling it needs the owner's written permission, and unauthorised use may lead to legal action: see [LICENSE](LICENSE). Third-party components keep their own licences.
