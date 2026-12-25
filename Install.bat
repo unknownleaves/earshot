@@ -6,11 +6,9 @@ echo ==== Earshot setup ====
 echo Looking for a compatible Python (64-bit, 3.10 to 3.13)...
 
 set "PY="
-REM 1) Versions the Windows "py" launcher knows about, best first.
-for %%V in (3.12 3.11 3.13 3.10) do if not defined PY call :try py -%%V
-REM 2) The usual install folders, in case the launcher can't see a Python.
-for %%V in (312 311 313 310) do if not defined PY if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" for %%I in ("%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe") do call :try %%~sI
-REM 3) Whatever "python" means on this PC.
+REM For each version, best first: try the "py" launcher, then the usual install folder.
+for %%V in (3.12 3.11 3.13 3.10) do if not defined PY call :tryver %%V
+REM Last resort: whatever "python" means on this PC.
 if not defined PY call :try python
 if not defined PY (
   echo.
@@ -54,9 +52,20 @@ echo Setup finished. Open Earshot from the Desktop shortcut or the Start menu.
 pause
 exit /b 0
 
-REM ---- :try <python command>  sets PY if it is 64-bit 3.10-3.13 with a working pip
+REM ---- :tryver 3.12  tries "py -3.12", then %LOCALAPPDATA%\Programs\Python\Python312\python.exe
+:tryver
+call :try py -%1
+if defined PY exit /b 0
+set "VD=%~1"
+set "VD=%VD:.=%"
+set "EXE=%LOCALAPPDATA%\Programs\Python\Python%VD%\python.exe"
+if exist "%EXE%" for %%I in ("%EXE%") do call :try %%~sI
+exit /b 0
+
+REM ---- :try <python command>  sets PY if it is 64-bit 3.10-3.13, can draw windows (Tcl/Tk) and has a working pip
 :try
 %* -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) and sys.maxsize > 2**32 else 1)" >nul 2>&1 || exit /b 0
+%* -c "import tkinter; tkinter.Tcl()" >nul 2>&1 || (echo   %* is missing its window files ^(Tcl^). Skipping it.& exit /b 0)
 %* -m pip --version >nul 2>&1 && goto :try_ok
 echo   %* has a broken pip. Trying to repair it...
 %* -m ensurepip --upgrade >nul 2>&1
