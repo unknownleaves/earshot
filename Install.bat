@@ -1,5 +1,10 @@
 @echo off
 setlocal
+REM Ignore Python settings meant for other installs (they can stop a Python from starting).
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "TCL_LIBRARY="
+set "TK_LIBRARY="
 cd /d "%~dp0"
 title Earshot setup
 echo ==== Earshot setup ====
@@ -59,12 +64,20 @@ if defined PY exit /b 0
 set "VD=%~1"
 set "VD=%VD:.=%"
 set "EXE=%LOCALAPPDATA%\Programs\Python\Python%VD%\python.exe"
+set "SHOWERR=1"
 if exist "%EXE%" for %%I in ("%EXE%") do call :try %%~sI
+set "SHOWERR="
 exit /b 0
 
 REM ---- :try <python command>  sets PY if it is 64-bit 3.10-3.13, can draw windows (Tcl/Tk) and has a working pip
 :try
-%* -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) and sys.maxsize > 2**32 else 1)" >nul 2>&1 || exit /b 0
+%* -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) and sys.maxsize > 2**32 else 1)" >nul 2>&1 && goto :try_tcl
+if defined SHOWERR (
+  echo   %* would not start. Its error:
+  %* -c "import sys; print('    Python', sys.version.split()[0], sys.maxsize > 2**32)" 2>&1
+)
+exit /b 0
+:try_tcl
 %* -c "import tkinter; tkinter.Tcl()" >nul 2>&1 || (echo   %* is missing its window files ^(Tcl^). Skipping it.& exit /b 0)
 %* -m pip --version >nul 2>&1 && goto :try_ok
 echo   %* has a broken pip. Trying to repair it...

@@ -6,6 +6,11 @@ if "%~1"=="" (
   pause
   exit /b
 )
+REM Ignore Python settings meant for other installs (they can stop a Python from starting).
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "TCL_LIBRARY="
+set "TK_LIBRARY="
 set "PY=python"
 if exist python_cmd.txt set /p PY=<python_cmd.txt
 %PY% earshot_cli.py %*
